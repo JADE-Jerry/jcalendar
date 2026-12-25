@@ -1,6 +1,6 @@
 #include "weather.h"
 
-#include <_preference.h>
+#include "app_config.h"
 
 TaskHandle_t WEATHER_HANDLER;
 
@@ -34,10 +34,8 @@ DailyForecast* weather_data_daily() {
 void task_weather(void* param) {
     Serial.println("[Task] get weather begin...");
 
-    Preferences pref;
-    pref.begin(PREF_NAMESPACE);
-    _weather_type = pref.getString(PREF_QWEATHER_TYPE).compareTo("1") == 0 ? 1 : 0;
-    pref.end();
+    AppConfig config = config_load();
+    _weather_type = config.weatherType.toInt();
 
     Serial.printf("Weather Type: %d\n", _weather_type);
 
@@ -72,13 +70,10 @@ void weather_exec(int status) {
         return;
     }
 
-    // Preference 获取配置信息。
-    Preferences pref;
-    pref.begin(PREF_NAMESPACE);
-    _qweather_host = pref.getString(PREF_QWEATHER_HOST, "api.qweather.com");
-    _qweather_key = pref.getString(PREF_QWEATHER_KEY, "");
-    _qweather_loc = pref.getString(PREF_QWEATHER_LOC, "");
-    pref.end();
+    AppConfig config = config_load();
+    _qweather_host = config.weatherHost;
+    _qweather_key = config.weatherKey;
+    _qweather_loc = config.weatherLocation;
 
     if (_qweather_key.length() == 0 || _qweather_loc.length() == 0) {
         Serial.println("Qweather key/locationID invalid.");

@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>J-Calendar 蓝牙配置</title>
+    <style>
+        :root { color-scheme: light; font-family: system-ui, sans-serif; }
+        * { box-sizing: border-box; }
+        body { margin: 0; background: #f4f5f7; color: #20242a; }
+        main { max-width: 720px; margin: 32px auto; padding: 0 16px; }
+        h1 { font-size: 26px; }
+        section { margin: 16px 0; padding: 20px; border-radius: 12px; background: #fff; box-shadow: 0 2px 10px #0001; }
+        .row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+        label { display: block; margin: 12px 0 6px; font-weight: 600; }
+        input, select, textarea, button { width: 100%; padding: 10px; border: 1px solid #c9cdd4; border-radius: 7px; font: inherit; }
+        textarea { min-height: 140px; resize: vertical; }
+        button { margin-top: 12px; border: 0; background: #1769e0; color: #fff; cursor: pointer; font-weight: 600; }
+        button.secondary { background: #4d5663; }
+        button:disabled { opacity: .5; cursor: not-allowed; }
+        #status { min-height: 24px; white-space: pre-wrap; }
+        #status.error { color: #b42318; }
+        #status.success { color: #067647; }
+        .hint { color: #667085; font-size: 14px; line-height: 1.6; }
+        @media (max-width: 560px) { .row { grid-template-columns: 1fr; } }
+    </style>
+</head>
+<body>
+<main>
+    <h1>J-Calendar 蓝牙配置</h1>
+    <section>
+        <button id="connect" class="secondary" type="button">连接 J-Calendar</button>
+        <p id="connection">未连接</p>
+        <p class="hint">请使用支持 Web Bluetooth 的 Chrome 或 Edge，并通过 HTTPS 或 localhost 打开本页面。保持设备处于开机状态。</p>
+    </section>
+
+    <form id="config-form">
+        <section>
+            <h2>Wi-Fi</h2>
+            <label for="wifi_ssid">SSID</label>
+            <input id="wifi_ssid" name="wifi_ssid" maxlength="32" required autocomplete="off">
+            <label for="wifi_password">密码</label>
+            <input id="wifi_password" name="wifi_password" type="password" minlength="8" maxlength="63" autocomplete="new-password">
+            <p class="hint">开放网络的密码可留空，其他网络密码为 8–63 字节。</p>
+        </section>
+
+        <section>
+            <h2>显示</h2>
+            <label for="si_driver">屏幕驱动</label>
+            <select id="si_driver" name="si_driver">
+                <option value="1680" selected>1680（默认）</option>
+                <option value="z98">z98</option>
+                <option value="z21">z21</option>
+                <option value="z15">z15</option>
+            </select>
+            <label for="si_week_1st">每周起始</label>
+            <select id="si_week_1st" name="si_week_1st">
+                <option value="0" selected>周日</option>
+                <option value="1">周一</option>
+            </select>
+            <label for="si_show_week">是否显示周数</label>
+            <select id="si_show_week" name="si_show_week">
+                <option value="1" selected>显示</option>
+                <option value="0">隐藏</option>
+            </select>
+        </section>
+
+        <section>
+            <h2>和风天气</h2>
+            <label for="qweather_host">API Host</label>
+            <input id="qweather_host" name="qweather_host" value="api.qweather.com" maxlength="64" pattern="[A-Za-z0-9.-]+">
+            <div class="row">
+                <div>
+                    <label for="qweather_type">天气类型</label>
+                    <select id="qweather_type" name="qweather_type">
+                        <option value="0" selected>每日天气</option>
+                        <option value="1">实时天气</option>
+                    </select>
+                </div>
+                <div>
+                    <label for="qweather_loc">位置 ID 或经纬度</label>
+                    <input id="qweather_loc" name="qweather_loc" maxlength="64" placeholder="101010100 或 116.41,39.92">
+                </div>
+            </div>
+            <label for="qweather_key">API Key</label>
+            <input id="qweather_key" name="qweather_key" maxlength="32" autocomplete="off">
+            <p class="hint">Key 与位置 ID 需同时填写或同时留空。</p>
+        </section>
+
+        <section>
+            <h2>日历</h2>
+            <div class="row">
+                <div>
+                    <label for="cd_day_label">倒数日名称</label>
+                    <input id="cd_day_label" name="cd_day_label" maxlength="4" placeholder="最多4个字符">
+                </div>
+                <div>
+                    <label for="cd_day_date">倒数日日期</label>
+                    <input id="cd_day_date" name="cd_day_date" maxlength="8" pattern="[0-9]{8}" inputmode="numeric" placeholder="20270101">
+                </div>
+            </div>
+            <label for="tag_days">日期 Tag</label>
+            <input id="tag_days" name="tag_days" maxlength="30" pattern="[0-9]{8}[abcd](;[0-9]{8}[abcd]){0,2};?" placeholder="00000015b;00000312a">
+            <label for="study_schedule">课程表</label>
+            <textarea id="study_schedule" name="study_schedule" maxlength="4000" placeholder="430;一,语文,数学,体育,美术,科学,综合;"></textarea>
+        </section>
+
+        <button id="send" type="submit" disabled>校验、保存并重启设备</button>
+        <p id="status" role="status"></p>
+    </form>
+</main>
+
+<script>
+    const SERVICE_UUID = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+    const RX_UUID = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
+    const TX_UUID = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    let device;
+    let rxCharacteristic;
+    let incomingConfigLength = 0;
+    let incomingConfigSize = 0;
+    let incomingConfigChunks = [];
+
+    const connectButton = document.getElementById('connect');
+    const sendButton = document.getElementById('send');
+    const connection = document.getElementById('connection');
+    const status = document.getElementById('status');
+
+    function setStatus(message, type = '') {
+        status.textContent = message;
+        status.className = type;
+    }
+
+    function resetIncomingConfig() {
+        incomingConfigLength = 0;
+        incomingConfigSize = 0;
+        incomingConfigChunks = [];
+    }
+
+    function fillConfig(config) {
+        for (const [key, value] of Object.entries(config)) {
+            const field = document.getElementById(key);
+            if (field && typeof value === 'string') field.value = value;
+        }
+    }
+
+    function receiveConfigChunk(bytes) {
+        incomingConfigChunks.push(bytes);
+        incomingConfigSize += bytes.byteLength;
+        if (incomingConfigSize > incomingConfigLength) {
+            throw new Error('设备配置长度超出声明值');
+        }
+        setStatus('正在读取设备配置… ' + incomingConfigSize + ' / ' + incomingConfigLength);
+        if (incomingConfigSize < incomingConfigLength) return;
+
+        const data = new Uint8Array(incomingConfigLength);
+        let offset = 0;
+        for (const chunk of incomingConfigChunks) {
+            data.set(chunk, offset);
+            offset += chunk.byteLength;
+        }
+        resetIncomingConfig();
+        fillConfig(JSON.parse(decoder.decode(data)));
+        sendButton.disabled = false;
+        setStatus('设备配置已加载。', 'success');
+    }
+
+    function disconnected() {
+        rxCharacteristic = undefined;
+        resetIncomingConfig();
+        sendButton.disabled = true;
+        connectButton.textContent = '重新连接 J-Calendar';
+        connection.textContent = '连接已断开';
+    }
+
+    connectButton.addEventListener('click', async () => {
+        if (!navigator.bluetooth) {
+            setStatus('当前浏览器不支持 Web Bluetooth，请使用 Chrome 或 Edge。', 'error');
+            return;
+        }
+        try {
+            setStatus('');
+            device = await navigator.bluetooth.requestDevice({
+                filters: [{ name: 'J-Calendar' }],
+                optionalServices: [SERVICE_UUID]
+            });
+            device.addEventListener('gattserverdisconnected', disconnected);
+            connection.textContent = '正在连接…';
+            const server = await device.gatt.connect();
+            const service = await server.getPrimaryService(SERVICE_UUID);
+            rxCharacteristic = await service.getCharacteristic(RX_UUID);
+            const txCharacteristic = await service.getCharacteristic(TX_UUID);
+            await txCharacteristic.startNotifications();
+            txCharacteristic.addEventListener('characteristicvaluechanged', event => {
+                const value = event.target.value;
+                const bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength).slice();
+                if (incomingConfigLength > 0) {
+                    try {
+                        receiveConfigChunk(bytes);
+                    } catch (error) {
+                        resetIncomingConfig();
+                        sendButton.disabled = false;
+                        setStatus('读取设备配置失败：' + error.message, 'error');
+                    }
+                    return;
+                }
+
+                const message = decoder.decode(bytes);
+                if (message.startsWith('JCFG1:')) {
+                    const length = Number(message.slice(6));
+                    if (!Number.isInteger(length) || length <= 0) {
+                        sendButton.disabled = false;
+                        setStatus('设备返回了无效的配置长度。', 'error');
+                        return;
+                    }
+                    incomingConfigLength = length;
+                    incomingConfigSize = 0;
+                    incomingConfigChunks = [];
+                } else if (message === 'OK') {
+                    setStatus('配置已保存，设备正在重启。', 'success');
+                } else if (message.startsWith('ERR:')) {
+                    setStatus('设备校验失败：' + message.slice(4), 'error');
+                    sendButton.disabled = false;
+                }
+            });
+            connection.textContent = '已连接 ' + device.name;
+            connectButton.textContent = '已连接';
+            sendButton.disabled = true;
+            setStatus('正在请求设备配置…');
+            await writeChunk(encoder.encode('GET_CONFIG'));
+        } catch (error) {
+            disconnected();
+            setStatus('连接失败：' + error.message, 'error');
+        }
+    });
+
+    async function writeChunk(data) {
+        if (rxCharacteristic.writeValueWithResponse) {
+            await rxCharacteristic.writeValueWithResponse(data);
+        } else {
+            await rxCharacteristic.writeValue(data);
+        }
+    }
+
+    document.getElementById('config-form').addEventListener('submit', async event => {
+        event.preventDefault();
+        if (!rxCharacteristic || !device.gatt.connected) {
+            setStatus('请先连接设备。', 'error');
+            return;
+        }
+        if (!event.target.reportValidity()) return;
+
+        const config = {};
+        new FormData(event.target).forEach((value, key) => { config[key] = value; });
+        const payload = encoder.encode(JSON.stringify(config));
+        sendButton.disabled = true;
+        setStatus('正在发送配置…');
+        try {
+            await writeChunk(encoder.encode('JCFG1:' + payload.byteLength));
+            for (let offset = 0; offset < payload.byteLength; offset += 20) {
+                await writeChunk(payload.slice(offset, offset + 20));
+                setStatus('正在发送配置… ' + Math.min(offset + 20, payload.byteLength) + ' / ' + payload.byteLength);
+            }
+            setStatus('发送完成，等待设备校验。');
+        } catch (error) {
+            sendButton.disabled = false;
+            setStatus('发送失败：' + error.message, 'error');
+        }
+    });
+</script>
+</body>
+</html>

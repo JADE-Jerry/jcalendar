@@ -2,24 +2,19 @@
 
 
 #include <weather.h>
-#include <API.hpp>
-#include "holiday.h"
+#include "calendar.h"
 #include "nongli.h"
+#include "app_config.h"
+#include "display_driver.h"
 
 #include "battery.h"
 int voltage;
 
-#include <_preference.h>
-
 #include <U8g2_for_Adafruit_GFX.h>
-#include <GxEPD2_3C.h>
-#include "GxEPD2_display_selection_new_style.h"
-
 #include "font.h"
 #define ROTATION 0
 
-#include "wiring.h"
-GxEPD2_DISPLAY_CLASS<GxEPD2_DRIVER_CLASS, GxEPD2_DRIVER_CLASS::HEIGHT> display(GxEPD2_DRIVER_CLASS(/*CS=D8*/ SPI_CS, /*DC=D3*/ SPI_DC, /*RST=D4*/ SPI_RST, /*BUSY=D2*/ SPI_BUSY));
+GxEPD2_GFX* display = nullptr;
 U8G2_FOR_ADAFRUIT_GFX u8g2Fonts;
 
 #define FONT_TEXT u8g2_font_wqy16_t_gb2312 // 224825bytes，最大字库（天气描述中“霾”，只有此字库中有）
@@ -33,23 +28,12 @@ const String nl_str[] = { "十", "一", "二", "三", "四", "五", "六", "七"
 const String nl_mon_str[] = { "", "正", "二", "三", "四", "五", "六", "七", "八", "九", "十", "冬", "腊" }; // 农历首位
 
 int _screen_status = -1;
-int _calendar_status = -1;
-String _cd_day_label;
-String _cd_day_date;
-String _tag_days_str;
-int _week_1st;
-int lunarDates[31];
-int jqAccDate[24]; // 节气积累日
+const CalendarData& calendarData = calendar_data();
 
 const int jrLength = 11;
 const int jrDate[] = { 101, 214, 308, 312, 501, 504, 601, 701, 801, 910, 1001, 1224, 1225 };
 const String jrText[] = { "元旦", "情人节", "妇女节", "植树节", "劳动节", "青年节", "儿童节", "建党节", "建军节", "教师节", "国庆节", "平安夜", "圣诞节" };
 
-int _si_type = 0;
-String _study_schedule;
-
-
-struct tm tmInfo = { 0 }; // 日历显示用的时间
 
 struct
 {
@@ -100,6 +84,19 @@ struct
 
 TaskHandle_t SCREEN_HANDLER;
 
+bool ensure_display() {
+    if (display == nullptr) {
+        AppConfig config = config_load();
+        Serial.printf("Display Driver: %s\n", config.displayDriver.c_str());
+        display = display_driver_create(config.displayDriver);
+    }
+    if (display == nullptr) {
+        Serial.println("ERR: display driver allocation failed.");
+        return false;
+    }
+    return true;
+}
+
 void init_cal_layout_size() {
     calLayout.topX = 0;
     calLayout.topY = 0;
@@ -126,23 +123,23 @@ void init_cal_layout_size() {
 
     calLayout.statusX = 300;
     calLayout.statusY = 0;
-    calLayout.statusW = display.width() - calLayout.weatherX;
+    calLayout.statusW = display->width() - calLayout.weatherX;
     calLayout.statusH = 14;
 
     calLayout.weatherX = 300;
     calLayout.weatherY = calLayout.topY;
-    calLayout.weatherW = display.width() - calLayout.weatherX;
+    calLayout.weatherW = display->width() - calLayout.weatherX;
     calLayout.weatherH = calLayout.topH;
 
     calLayout.headerX = calLayout.topX;
     calLayout.headerY = calLayout.topY + calLayout.topH;
-    calLayout.headerW = display.width();
+    calLayout.headerW = display->width();
     calLayout.headerH = 20;
 
     calLayout.daysX = calLayout.topX;
     calLayout.daysY = calLayout.headerY + calLayout.headerH;
     calLayout.daysW = calLayout.headerW;
-    calLayout.daysH = display.height() - calLayout.daysX;
+    calLayout.daysH = display->height() - calLayout.daysX;
     calLayout.dayW = 56;
     calLayout.dayH = 44;
 }
@@ -157,21 +154,21 @@ void draw_cal_header() {
     int16_t daysMagin = 4;
 
     for (int i = 0; i < 7; i++) {
-        if ((i + _week_1st) % 7 == 0 || (i + _week_1st) % 7 == 6) {
+        if ((i + calendarData.weekFirstDay) % 7 == 0 || (i + calendarData.weekFirstDay) % 7 == 6) {
             color = GxEPD_RED;
         } else {
             color = GxEPD_BLACK;
         }
         // header background
         if (i == 0) {
-            display.fillRect(0, calLayout.headerY, (display.width() - 7 * calLayout.dayW) / 2, calLayout.headerH, color);
+            display->fillRect(0, calLayout.headerY, (display->width() - 7 * calLayout.dayW) / 2, calLayout.headerH, color);
         } else if (i == 6) {
-            display.fillRect((display.width() + 7 * calLayout.dayW) / 2, calLayout.headerY, (display.width() - 7 * calLayout.dayW) / 2, calLayout.headerH, color);
+            display->fillRect((display->width() + 7 * calLayout.dayW) / 2, calLayout.headerY, (display->width() - 7 * calLayout.dayW) / 2, calLayout.headerH, color);
         }
-        display.fillRect((display.width() - 7 * calLayout.dayW) / 2 + i * calLayout.dayW, calLayout.headerY, calLayout.dayW, calLayout.headerH, color);
+        display->fillRect((display->width() - 7 * calLayout.dayW) / 2 + i * calLayout.dayW, calLayout.headerY, calLayout.dayW, calLayout.headerH, color);
 
         // header text
-        u8g2Fonts.drawUTF8(calLayout.headerX + daysMagin + (calLayout.dayW - u8g2Fonts.getUTF8Width(week_str[i].c_str())) / 2 + i * calLayout.dayW, calLayout.headerY + calLayout.headerH - 3, week_str[(i + _week_1st) % 7].c_str());
+        u8g2Fonts.drawUTF8(calLayout.headerX + daysMagin + (calLayout.dayW - u8g2Fonts.getUTF8Width(week_str[i].c_str())) / 2 + i * calLayout.dayW, calLayout.headerY + calLayout.headerH - 3, week_str[(i + calendarData.weekFirstDay) % 7].c_str());
     }
 }
 
@@ -182,9 +179,9 @@ String todayLunarDay;
 // 更新年份
 void draw_cal_year(bool partial) {
     if (partial) {
-        display.setPartialWindow(calLayout.topX, calLayout.topY, calLayout.topW + calLayout.tW, calLayout.topH);
-        display.firstPage();
-        display.fillScreen(GxEPD_WHITE);
+        display->setPartialWindow(calLayout.topX, calLayout.topY, calLayout.topW + calLayout.tW, calLayout.topH);
+        display->firstPage();
+        display->fillScreen(GxEPD_WHITE);
     }
 
     // 日期
@@ -194,19 +191,19 @@ void draw_cal_year(bool partial) {
     u8g2Fonts.setBackgroundColor(GxEPD_WHITE);
     u8g2Fonts.setCursor(calLayout.yearX, calLayout.yearY);
     u8g2Fonts.setFont(u8g2_font_fub25_tn);
-    u8g2Fonts.print(String(tmInfo.tm_year + 1900).c_str());
+    u8g2Fonts.print(String(calendarData.time.tm_year + 1900).c_str());
     u8g2Fonts.setFont(FONT_TEXT);
     u8g2Fonts.setForegroundColor(GxEPD_BLACK);
     u8g2Fonts.print("年");
     u8g2Fonts.setFont(u8g2_font_fub25_tn);
     u8g2Fonts.setForegroundColor(todayColor);
-    u8g2Fonts.print(String(tmInfo.tm_mon + 1).c_str());
+    u8g2Fonts.print(String(calendarData.time.tm_mon + 1).c_str());
     u8g2Fonts.setFont(FONT_TEXT);
     u8g2Fonts.setForegroundColor(GxEPD_BLACK);
     u8g2Fonts.print("月");
     u8g2Fonts.setFont(u8g2_font_fub25_tn);
     u8g2Fonts.setForegroundColor(todayColor);
-    u8g2Fonts.printf(String(tmInfo.tm_mday).c_str());
+    u8g2Fonts.printf(String(calendarData.time.tm_mday).c_str());
     u8g2Fonts.setFont(FONT_TEXT);
     u8g2Fonts.setForegroundColor(GxEPD_BLACK);
     u8g2Fonts.print("日");
@@ -220,9 +217,11 @@ void draw_cal_year(bool partial) {
     u8g2Fonts.setFontDirection(0);
     u8g2Fonts.setForegroundColor(todayColor);
     u8g2Fonts.setCursor(calLayout.weekX, calLayout.weekY);
-    char week_num[8];
-    strftime(week_num, sizeof(week_num), "%V", &tmInfo); // 国际标准（ISO 8601）‌：以周一作为每周起始日
-    u8g2Fonts.printf("第%s周", week_num);
+    if (calendarData.showWeekNumber) {
+        char week_num[8];
+        strftime(week_num, sizeof(week_num), "%V", &calendarData.time); // 国际标准（ISO 8601）‌：以周一作为每周起始日
+        u8g2Fonts.printf("第%s周", week_num);
+    }
     calLayout.cdDayX = u8g2Fonts.getCursorX(); // update cd day X;
 
     // 今日农历年份，e.g. 乙巳年 蛇
@@ -242,22 +241,22 @@ void draw_cal_year(bool partial) {
         u8g2Fonts.print(todayLunarDay);
     } else {
         u8g2Fonts.setFont(FONT_TEXT);
-        u8g2Fonts.print(("星期" + week_str[tmInfo.tm_wday]).c_str());
+        u8g2Fonts.print(("星期" + week_str[calendarData.time.tm_wday]).c_str());
     }
 
     // 特殊日期
     // draw_special_day();
 
     if (partial) {
-        display.nextPage();
+        display->nextPage();
     }
 }
 
 void draw_cal_days(bool partial) {
     if (partial) {
-        display.setPartialWindow(calLayout.daysX, calLayout.daysY, calLayout.daysW, calLayout.daysH);
-        display.firstPage();
-        display.fillScreen(GxEPD_WHITE);
+        display->setPartialWindow(calLayout.daysX, calLayout.daysY, calLayout.daysW, calLayout.daysH);
+        display->firstPage();
+        display->fillScreen(GxEPD_WHITE);
     }
 
     u8g2Fonts.setFontMode(1);
@@ -265,14 +264,14 @@ void draw_cal_days(bool partial) {
     u8g2Fonts.setForegroundColor(GxEPD_BLACK);
 
     size_t totalDays = 30; // 小月
-    int monthNum = tmInfo.tm_mon + 1;
+    int monthNum = calendarData.time.tm_mon + 1;
     if (monthNum == 1 || monthNum == 3 || monthNum == 5 || monthNum == 7 || monthNum == 8 || monthNum == 10 || monthNum == 12) { // 大月
         totalDays = 31;
     }
     if (monthNum == 2) {
-        if ((tmInfo.tm_year + 1900) % 4 == 0
-            && (tmInfo.tm_year + 1900) % 100 != 0
-            || (tmInfo.tm_year + 1900) % 400 == 0) {
+        if ((calendarData.time.tm_year + 1900) % 4 == 0
+            && (calendarData.time.tm_year + 1900) % 100 != 0
+            || (calendarData.time.tm_year + 1900) % 400 == 0) {
             totalDays = 29; // 闰二月
         } else {
             totalDays = 28; // 二月
@@ -280,49 +279,33 @@ void draw_cal_days(bool partial) {
     }
 
     // 计算本月第一天星期几
-    int wday1 = (36 - tmInfo.tm_mday + tmInfo.tm_wday) % 7;
-    // 计算本月第一天是全年的第几天（0～365）
-    int yday1 = tmInfo.tm_yday - tmInfo.tm_mday + 1;
-
+    int wday1 = (36 - calendarData.time.tm_mday + calendarData.time.tm_wday) % 7;
     // 确认哪些日期需要打tag
     char tags[31] = { 0 };
     int indexBegin = 0;
-    while (_tag_days_str.length() >= (indexBegin + 9)) {
-        String y = _tag_days_str.substring(indexBegin, indexBegin + 4);
-        String m = _tag_days_str.substring(indexBegin + 4, indexBegin + 6);
-        String d = _tag_days_str.substring(indexBegin + 6, indexBegin + 8);
-        char t = _tag_days_str.charAt(indexBegin + 8);
+    while (calendarData.tagDays.length() >= (indexBegin + 9)) {
+        String y = calendarData.tagDays.substring(indexBegin, indexBegin + 4);
+        String m = calendarData.tagDays.substring(indexBegin + 4, indexBegin + 6);
+        String d = calendarData.tagDays.substring(indexBegin + 6, indexBegin + 8);
+        char t = calendarData.tagDays.charAt(indexBegin + 8);
 
-        if ((y.equals(String(tmInfo.tm_year + 1900)) || y.equals("0000")) && (m.equals(String(tmInfo.tm_mon + 1)) || m.equals("00"))) {
+        if ((y.equals(String(calendarData.time.tm_year + 1900)) || y.equals("0000")) && (m.equals(String(calendarData.time.tm_mon + 1)) || m.equals("00"))) {
             tags[d.toInt()] = t;
         }
 
         // Serial.printf("Format: %s, %s, %s, %c\n", y.c_str(), m.c_str(), d.c_str(), t);
 
         indexBegin = indexBegin + 9;
-        while (indexBegin < _tag_days_str.length() && (_tag_days_str.charAt(indexBegin) < '0' || _tag_days_str.charAt(indexBegin) > '9')) { // 搜索字符串直到下个字符是0-9之间的
+        while (indexBegin < calendarData.tagDays.length() && (calendarData.tagDays.charAt(indexBegin) < '0' || calendarData.tagDays.charAt(indexBegin) > '9')) { // 搜索字符串直到下个字符是0-9之间的
             indexBegin++;
         }
     }
 
-    Holiday _holiday;
-    Preferences pref;
-    pref.begin(PREF_NAMESPACE);
-    size_t holiday_size = pref.getBytesLength(PREF_HOLIDAY);
-    if (holiday_size > 0) {
-        pref.getBytes(PREF_HOLIDAY, &_holiday, holiday_size);
-    }
-    pref.end();
-
-    if (_holiday.year != tmInfo.tm_year + 1900 || _holiday.month != tmInfo.tm_mon + 1) {
-        _holiday = {};
-    }
-
     int jqIndex = 0;
     int jrIndex = 0;
-    int shiftDay = (wday1 - _week_1st) >= 0 ? 0 : 7;
+    int shiftDay = (wday1 - calendarData.weekFirstDay) >= 0 ? 0 : 7;
     for (size_t iDay = 0; iDay < totalDays; iDay++) {
-        uint8_t num = wday1 + iDay - _week_1st + shiftDay; // 根据每周首日星期做偏移
+        uint8_t num = wday1 + iDay - calendarData.weekFirstDay + shiftDay; // 根据每周首日星期做偏移
         uint8_t column = num % 7; //(0~6)
         uint8_t row = num / 7;    //(0~4)
         if (row == 5) row = 0;
@@ -337,18 +320,18 @@ void draw_cal_days(bool partial) {
             color = GxEPD_BLACK;
         }
 
-        if (tmInfo.tm_year + 1900 == _holiday.year && tmInfo.tm_mon + 1 == _holiday.month) {
+        if (calendarData.time.tm_year + 1900 == calendarData.holiday.year && calendarData.time.tm_mon + 1 == calendarData.holiday.month) {
             uint8_t holidayIndex = 0;
-            for (; holidayIndex < _holiday.length; holidayIndex++) {
-                if (abs(_holiday.holidays[holidayIndex]) == (iDay + 1)) {
+            for (; holidayIndex < calendarData.holiday.length; holidayIndex++) {
+                if (abs(calendarData.holiday.holidays[holidayIndex]) == (iDay + 1)) {
                     // 显示公休、调班logo和颜色
                     u8g2Fonts.setFont(u8g2_font_open_iconic_all_1x_t);
-                    if (_holiday.holidays[holidayIndex] > 0) { // 公休
+                    if (calendarData.holiday.holidays[holidayIndex] > 0) { // 公休
                         color = GxEPD_RED;
                         u8g2Fonts.setForegroundColor(color);
                         u8g2Fonts.setBackgroundColor(GxEPD_WHITE);
                         u8g2Fonts.drawUTF8(x + 44, y + 11, "\u006c");
-                    } else if (_holiday.holidays[holidayIndex] < 0) { // 调班
+                    } else if (calendarData.holiday.holidays[holidayIndex] < 0) { // 调班
                         color = GxEPD_BLACK;
                         u8g2Fonts.setForegroundColor(color);
                         u8g2Fonts.setBackgroundColor(GxEPD_WHITE);
@@ -369,26 +352,26 @@ void draw_cal_days(bool partial) {
 
         // 画节气&节日&农历       
         String lunarStr = "";
-        int lunarDate = lunarDates[iDay];
+        int lunarDate = calendarData.lunarDates[iDay];
         int isLeapMon = lunarDate < 0 ? 1 : 0; // 闰月
         lunarDate = abs(lunarDate);
         int lunarMon = lunarDate / 100;
         int lunarDay = lunarDate % 100;
 
         bool isJq = false; // 是否节气
-        int accDays0 = tmInfo.tm_yday + 1 - tmInfo.tm_mday; // 本月0日的积累日（tm_yday 从0开始，tm_mday从1开始, i从0开始）
+        int accDays0 = calendarData.time.tm_yday + 1 - calendarData.time.tm_mday; // 本月0日的积累日（tm_yday 从0开始，tm_mday从1开始, i从0开始）
         for (; jqIndex < 24; jqIndex++) {
-            if (accDays0 + iDay + 1 < jqAccDate[jqIndex]) {
+            if (accDays0 + iDay + 1 < calendarData.solarTermDates[jqIndex]) {
                 break;
             }
-            if (accDays0 + iDay + 1 == jqAccDate[jqIndex]) {
+            if (accDays0 + iDay + 1 == calendarData.solarTermDates[jqIndex]) {
                 lunarStr = String(nl_jq_text[jqIndex]);
                 isJq = true;
                 break;
             }
         }
         bool isJr = false; // 是否节日
-        int currentDateNum = (tmInfo.tm_mon + 1) * 100 + iDay + 1;
+        int currentDateNum = (calendarData.time.tm_mon + 1) * 100 + iDay + 1;
         for (; jrIndex < jrLength; jrIndex++) {
             if (currentDateNum < jrDate[jrIndex]) {
                 break;
@@ -434,17 +417,17 @@ void draw_cal_days(bool partial) {
         u8g2Fonts.drawUTF8(x + (56 - u8g2Fonts.getUTF8Width(lunarStr.c_str())) / 2, y + 44 - 4, lunarStr.c_str());
 
         // 今日日期
-        if ((iDay + 1) == tmInfo.tm_mday) { // 双线加粗
+        if ((iDay + 1) == calendarData.time.tm_mday) { // 双线加粗
             todayColor = color;
 
             // 加框线
-            display.drawRoundRect(x, y + 1, 56, 44, 4, GxEPD_RED);
-            display.drawRoundRect(x + 1, y + 2, 54, 42, 3, GxEPD_RED);
+            display->drawRoundRect(x, y + 1, 56, 44, 4, GxEPD_RED);
+            display->drawRoundRect(x + 1, y + 2, 54, 42, 3, GxEPD_RED);
 
             // 今日农历年份，e.g. 乙巳年 蛇
             // 如果农历月份小于公历月份，那么说明是上一年
-            int tg = nl_tg(tmInfo.tm_year + 1900 - (lunarMon > (tmInfo.tm_mon + 1) ? 1 : 0));
-            int dz = nl_dz(tmInfo.tm_year + 1900 - (lunarMon > (tmInfo.tm_mon + 1) ? 1 : 0));;
+            int tg = nl_tg(calendarData.time.tm_year + 1900 - (lunarMon > (calendarData.time.tm_mon + 1) ? 1 : 0));
+            int dz = nl_dz(calendarData.time.tm_year + 1900 - (lunarMon > (calendarData.time.tm_mon + 1) ? 1 : 0));;
             todayLunarYear = String(nl_tg_text[tg]) + String(nl_dz_text[dz]) + "年 " + String(nl_sx_text[dz]);
 
             // 今日农历日期
@@ -487,8 +470,8 @@ void draw_cal_days(bool partial) {
         Calendar* cal = weather_cal();
         for(int calIndex = 0; calIndex < cal->length; calIndex ++) {
             CalEvent event = cal->events[calIndex];
-            if(event.dt_begin.substring(0, 4).toInt() == (tmInfo.tm_year + 1900)
-            && event.dt_begin.substring(4, 6).toInt() == (tmInfo.tm_mon + 1)
+            if(event.dt_begin.substring(0, 4).toInt() == (calendarData.time.tm_year + 1900)
+            && event.dt_begin.substring(4, 6).toInt() == (calendarData.time.tm_mon + 1)
             && event.dt_begin.substring(6, 8).toInt() == (iDay + 1)) {
                 u8g2Fonts.setBackgroundColor(GxEPD_WHITE);
                 u8g2Fonts.setForegroundColor(GxEPD_RED);
@@ -501,7 +484,7 @@ void draw_cal_days(bool partial) {
 }
 
 // draw countdown-day info
-void draw_cd_day(String label, String date) {
+void draw_cd_day(const String& label, const String& date) {
     if (label == NULL || date == NULL || label.length() == 0 || date.length() != 8) {
         Serial.print("Invalid countdown-day parameters.\n");
         return;
@@ -510,9 +493,9 @@ void draw_cd_day(String label, String date) {
     long d = atol(date.c_str());
 
     struct tm today = { 0 }; // 今日0秒
-    today.tm_year = tmInfo.tm_year;
-    today.tm_mon = tmInfo.tm_mon;
-    today.tm_mday = tmInfo.tm_mday;
+    today.tm_year = calendarData.time.tm_year;
+    today.tm_mon = calendarData.time.tm_mon;
+    today.tm_mday = calendarData.time.tm_mday;
     today.tm_hour = 0;
     today.tm_min = 0;
     today.tm_sec = 0;
@@ -611,7 +594,7 @@ void draw_special_day() {
     u8g2Fonts.print("\u00b7"); // 爱心
 }
 
-bool isNight(String time) {
+bool isNight(const String& time) {
     uint8_t hour = time.substring(11, 13).toInt();
     return hour < 6 || hour >= 18;
 }
@@ -693,12 +676,11 @@ const char* getWeatherIcon(uint16_t id, bool fill) {
 }
 
 // 画天气信息
-#include "API.hpp"
 void draw_weather(bool partial) {
     if (partial) {
-        display.setPartialWindow(calLayout.weatherX, calLayout.weatherY, calLayout.weatherW, calLayout.weatherH - 1); // 高度减1，防止干扰到其他区域颜色
-        display.firstPage();
-        display.fillScreen(GxEPD_WHITE);
+        display->setPartialWindow(calLayout.weatherX, calLayout.weatherY, calLayout.weatherW, calLayout.weatherH - 1); // 高度减1，防止干扰到其他区域颜色
+        display->firstPage();
+        display->fillScreen(GxEPD_WHITE);
     }
 
     u8g2Fonts.setFontMode(1);
@@ -707,7 +689,7 @@ void draw_weather(bool partial) {
     u8g2Fonts.setBackgroundColor(GxEPD_WHITE);
     if (weather_type() == 1) {
         // 实时天气
-        Weather* wNow = weather_data_now();
+        const Weather* wNow = weather_data_now();
         /* 更新排版，将字体缩小，与每日天气风格一致
         // 天气图标
         u8g2Fonts.setFont(u8g2_font_qweather_icon_16);
@@ -761,12 +743,12 @@ void draw_weather(bool partial) {
         u8g2Fonts.printf("级");
     } else {
         // 每日天气
-        DailyForecast* wFc = weather_data_daily();
-        DailyWeather* dw = wFc->weather;
+        const DailyForecast* wFc = weather_data_daily();
+        const DailyWeather* dw = wFc->weather;
         if (wFc->length == 0) {
             return;
         }
-        DailyWeather wToday = dw[0];
+        const DailyWeather& wToday = dw[0];
 
         // 天气图标
         u8g2Fonts.setFont(u8g2_font_qweather_icon_16);
@@ -799,16 +781,16 @@ void draw_weather(bool partial) {
     }
 
     if (partial) {
-        display.nextPage();
+        display->nextPage();
     }
 }
 
 // Draw err
 void draw_err(bool partial) {
     if (partial) {
-        display.setPartialWindow(380, 0, 20, 20);
-        display.firstPage();
-        display.fillScreen(GxEPD_WHITE);
+        display->setPartialWindow(380, 0, 20, 20);
+        display->firstPage();
+        display->fillScreen(GxEPD_WHITE);
     }
     u8g2Fonts.setFontMode(1);
     u8g2Fonts.setFontDirection(0);
@@ -819,15 +801,15 @@ void draw_err(bool partial) {
     u8g2Fonts.print("\u0118");
 
     if (partial) {
-        display.nextPage();
+        display->nextPage();
     }
 }
 
 void draw_status(bool partial) {
     if (partial) {
-        display.setPartialWindow(calLayout.statusX, calLayout.statusY, calLayout.statusW, calLayout.statusH);
-        display.firstPage();
-        display.fillScreen(GxEPD_WHITE);
+        display->setPartialWindow(calLayout.statusX, calLayout.statusY, calLayout.statusW, calLayout.statusH);
+        display->firstPage();
+        display->fillScreen(GxEPD_WHITE);
     }
     u8g2Fonts.setFontMode(1);
     u8g2Fonts.setFontDirection(0);
@@ -851,12 +833,12 @@ void draw_status(bool partial) {
     u8g2Fonts.drawUTF8(400 - 12 - 4, 10, iconStr.c_str());
 
     if (partial) {
-        display.nextPage();
+        display->nextPage();
     }
 }
 
 void drawStudySchedule() {
-    int i = _study_schedule.substring(0, 3).toInt();
+    int i = calendarData.studySchedule.substring(0, 3).toInt();
     Serial.printf("%d\r\n", i);
     int morningClassCount = i / 100;
     int eveningClassCount = (i % 100) / 10;
@@ -866,10 +848,10 @@ void drawStudySchedule() {
     int pos_begin = 4;
     int daysCount = 0;
     do {
-        int pos_end = _study_schedule.indexOf(";", pos_begin);
+        int pos_end = calendarData.studySchedule.indexOf(";", pos_begin);
         if (pos_end < 0) break;
 
-        String str = _study_schedule.substring(pos_begin, pos_end);
+        String str = calendarData.studySchedule.substring(pos_begin, pos_end);
         str.trim();
         daysClassStr[daysCount++] = str;
         // Serial.printf("%d : %d : %s\r\n", daysCount, pos_end, str.c_str());
@@ -877,39 +859,39 @@ void drawStudySchedule() {
     } while (true);
 
     // 计算Cell尺寸
-    int cellHeight = (display.height() - calLayout.topH - calLayout.headerH - segmentCount * 2) / (morningClassCount + eveningClassCount + nightClassCount);
-    int cellWidth = display.width() / daysCount;
-    int marginLeft = (display.width() - cellWidth * daysCount) / 2;
+    int cellHeight = (display->height() - calLayout.topH - calLayout.headerH - segmentCount * 2) / (morningClassCount + eveningClassCount + nightClassCount);
+    int cellWidth = display->width() / daysCount;
+    int marginLeft = (display->width() - cellWidth * daysCount) / 2;
 
     // cell line
-    display.drawFastHLine(0, calLayout.topH, display.width(), GxEPD_RED);
-    display.drawFastHLine(0, calLayout.topH - 1, display.width(), GxEPD_RED);
-    display.drawFastHLine(0, calLayout.topH + calLayout.headerH - 1, display.width(), GxEPD_RED);
-    display.drawFastHLine(0, calLayout.topH + calLayout.headerH, display.width(), GxEPD_RED);
+    display->drawFastHLine(0, calLayout.topH, display->width(), GxEPD_RED);
+    display->drawFastHLine(0, calLayout.topH - 1, display->width(), GxEPD_RED);
+    display->drawFastHLine(0, calLayout.topH + calLayout.headerH - 1, display->width(), GxEPD_RED);
+    display->drawFastHLine(0, calLayout.topH + calLayout.headerH, display->width(), GxEPD_RED);
     int segmentIndex = 0;
     uint16_t max_y = calLayout.topH + calLayout.headerH; // 水平分割线
     for (int x = 1; x <= morningClassCount; x++) {
         max_y += cellHeight;
-        display.drawFastHLine(0, max_y, display.width(), GxEPD_BLACK);
+        display->drawFastHLine(0, max_y, display->width(), GxEPD_BLACK);
     }
     if (eveningClassCount > 0) {
         max_y += 2;
-        display.drawFastHLine(0, max_y, display.width(), GxEPD_BLACK);
+        display->drawFastHLine(0, max_y, display->width(), GxEPD_BLACK);
     }
     for (int x = 1; x <= eveningClassCount; x++) {
         max_y += cellHeight;
-        display.drawFastHLine(0, max_y, display.width(), GxEPD_BLACK);
+        display->drawFastHLine(0, max_y, display->width(), GxEPD_BLACK);
     }
     if (nightClassCount > 0) {
         max_y += 2;
-        display.drawFastHLine(0, max_y, display.width(), GxEPD_BLACK);
+        display->drawFastHLine(0, max_y, display->width(), GxEPD_BLACK);
     }
     for (int x = 1; x <= nightClassCount; x++) {
         max_y += cellHeight;
-        display.drawFastHLine(0, max_y, display.width(), GxEPD_BLACK);
+        display->drawFastHLine(0, max_y, display->width(), GxEPD_BLACK);
     }
     for (int x = 1; x < daysCount; x++) { // 垂直分割线
-        display.drawFastVLine(cellWidth * x, calLayout.headerH + calLayout.topH, max_y - calLayout.headerH - calLayout.topH, GxEPD_BLACK);
+        display->drawFastVLine(cellWidth * x, calLayout.headerH + calLayout.topH, max_y - calLayout.headerH - calLayout.topH, GxEPD_BLACK);
     }
 
     for (int x = 0; x < daysCount; x++) {
@@ -926,8 +908,8 @@ void drawStudySchedule() {
             ss.trim();
             // Serial.printf("%s\r\n", ss.c_str());
             if (yStep == 0) {
-                if (week_str[tmInfo.tm_wday] == ss) {
-                    display.fillRect(cellWidth * x + marginLeft, calLayout.topH, cellWidth, calLayout.headerH, GxEPD_RED);
+                if (week_str[calendarData.time.tm_wday] == ss) {
+                    display->fillRect(cellWidth * x + marginLeft, calLayout.topH, cellWidth, calLayout.headerH, GxEPD_RED);
                     fontColor = GxEPD_RED;
                     u8g2Fonts.setBackgroundColor(GxEPD_RED);
                     u8g2Fonts.setForegroundColor(GxEPD_WHITE);
@@ -963,81 +945,6 @@ void drawStudySchedule() {
 
 }
 
-///////////// Calendar //////////////
-/**
- * 处理日历信息
- */
-void si_calendar() {
-    _calendar_status = 0;
-
-    Preferences pref;
-    pref.begin(PREF_NAMESPACE);
-    int32_t _calendar_date = pref.getInt(PREF_SI_CAL_DATE);
-    _cd_day_label = pref.getString(PREF_CD_DAY_LABLE);
-    _cd_day_date = pref.getString(PREF_CD_DAY_DATE);
-    _tag_days_str = pref.getString(PREF_TAG_DAYS);
-    _week_1st = pref.getString(PREF_SI_WEEK_1ST, "0").toInt();
-    _study_schedule = pref.getString(PREF_STUDY_SCHEDULE);
-    _si_type = pref.getInt(PREF_SI_TYPE);
-    if (_study_schedule.isEmpty()) _si_type = 0;
-
-    pref.end();
-
-    time_t now = 0;
-    time(&now);
-    localtime_r(&now, &tmInfo); // 时间戳转化为本地时间结构
-    Serial.printf("System Time: %d-%02d-%02d %02d:%02d:%02d\n", (tmInfo.tm_year + 1900), tmInfo.tm_mon + 1, tmInfo.tm_mday, tmInfo.tm_hour, tmInfo.tm_min, tmInfo.tm_sec);
-
-    // 如果当前时间无效
-    if (tmInfo.tm_year + 1900 < 2025) {
-        bool isSetOK = false;
-        if (weather_status() == 1) {
-            // 尝试使用api获取的时间
-            String apiTime;
-            Weather* weatherNow = weather_data_now();
-            if (weatherNow->updateTime == NULL) {
-                // TODO 处理每日天气
-                DailyForecast* wFc = weather_data_daily();
-                apiTime = wFc->updateTime;
-            } else {
-                apiTime = weatherNow->updateTime;
-            }
-            Serial.printf("API Time: %s\n", apiTime.c_str());
-            tmInfo = { 0 }; // 重置为0
-            if (strptime(apiTime.c_str(), "%Y-%m-%dT%H:%M", &tmInfo) != NULL) {  // 将时间字符串转成tm时间 e.g. 2024-11-14T17:36+08:00
-                time_t set = mktime(&tmInfo);
-                timeval tv;
-                tv.tv_sec = set;
-                isSetOK = (settimeofday(&tv, nullptr) == 0);
-                Serial.println("WARN: Set system time by api time.");
-            } else {
-                Serial.println("ERR: Fail to format api time.");
-            }
-        } else {
-            // 如果天气也未获取成功，那么返回
-            Serial.println("ERR: invalid time & not weather info got.");
-        }
-        if (!isSetOK) {
-            _calendar_status = 2;
-            return;
-        }
-    }
-
-    char buffer[64];
-    strftime(buffer, sizeof(buffer), "%Y-%m-%d %H:%M:%S", &tmInfo);
-    Serial.printf("Calendar Show Time: %s\n", buffer);
-
-    nl_month_days(tmInfo.tm_year + 1900, tmInfo.tm_mon + 1, lunarDates);
-    nl_year_jq(tmInfo.tm_year + 1900, jqAccDate);
-
-    _calendar_status = 1;
-    return;
-}
-
-int si_calendar_status() {
-    return _calendar_status;
-}
-
 ///////////// Screen //////////////
 /**
  * 屏幕刷新
@@ -1045,20 +952,27 @@ int si_calendar_status() {
 void task_screen(void* param) {
     Serial.println("[Task] screen update begin...");
 
+    if (!ensure_display()) {
+        _screen_status = 2;
+        SCREEN_HANDLER = NULL;
+        vTaskDelete(NULL);
+        return;
+    }
+
     voltage = readBatteryVoltage();
 
     delay(100);
 
-    display.init(115200);          // 串口使能 初始化完全刷新使能 复位时间 ret上拉使能
-    display.setRotation(ROTATION); // 设置屏幕旋转1和3是横向  0和2是纵向
-    u8g2Fonts.begin(display);
+    display->init(115200);          // 串口使能 初始化完全刷新使能 复位时间 ret上拉使能
+    display->setRotation(ROTATION); // 设置屏幕旋转1和3是横向  0和2是纵向
+    u8g2Fonts.begin(*display);
 
     init_cal_layout_size();
-    display.setFullWindow();
-    display.firstPage();
-    display.fillScreen(GxEPD_WHITE);
+    display->setFullWindow();
+    display->firstPage();
+    display->fillScreen(GxEPD_WHITE);
     do {
-        if (_si_type == 1) {
+        if (calendarData.screenType == 1) {
             drawStudySchedule();
         } else {
             draw_cal_days(false);
@@ -1068,7 +982,7 @@ void task_screen(void* param) {
         draw_cal_year(false);
 
         // 倒计日
-        draw_cd_day(_cd_day_label, _cd_day_date);
+        draw_cd_day(calendarData.countdownLabel, calendarData.countdownDate);
 
         if (weather_status() == 1) {
             draw_weather(false);
@@ -1076,17 +990,12 @@ void task_screen(void* param) {
         if (voltage > 1000 && voltage < 4300) {
             draw_status(false);
         }
-    } while (display.nextPage());
+    } while (display->nextPage());
 
-    int32_t _calendar_date = (tmInfo.tm_year + 1900) * 10000 + (tmInfo.tm_mon + 1) * 100 + tmInfo.tm_mday;
+    si_calendar_commit();
 
-    Preferences pref;
-    pref.begin(PREF_NAMESPACE);
-    pref.putInt(PREF_SI_CAL_DATE, _calendar_date);
-    pref.end();
-
-    display.powerOff();
-    display.hibernate();
+    display->powerOff();
+    display->hibernate();
     Serial.println("[Task] screen update end...");
 
     _screen_status = 1;
@@ -1124,12 +1033,14 @@ void print_status() {
 
 void si_warning(const char* str) {
     Serial.println("Screen warning...");
-    display.init(115200);          // 串口使能 初始化完全刷新使能 复位时间 ret上拉使能
-    display.setRotation(ROTATION); // 设置屏幕旋转1和3是横向  0和2是纵向
-    u8g2Fonts.begin(display);
+    if (!ensure_display()) return;
 
-    display.setFullWindow();
-    display.fillScreen(GxEPD_WHITE);
+    display->init(115200);          // 串口使能 初始化完全刷新使能 复位时间 ret上拉使能
+    display->setRotation(ROTATION); // 设置屏幕旋转1和3是横向  0和2是纵向
+    u8g2Fonts.begin(*display);
+
+    display->setFullWindow();
+    display->fillScreen(GxEPD_WHITE);
     do {
         u8g2Fonts.setFontMode(1);
         u8g2Fonts.setFontDirection(0);
@@ -1144,15 +1055,15 @@ void si_warning(const char* str) {
 
         u8g2Fonts.setForegroundColor(GxEPD_RED);
         u8g2Fonts.setFont(u8g2_font_open_iconic_all_4x_t);
-        u8g2Fonts.setCursor((display.width() - w) / 2, (display.height() + 32) / 2);
+        u8g2Fonts.setCursor((display->width() - w) / 2, (display->height() + 32) / 2);
         u8g2Fonts.print("\u0118");
 
         u8g2Fonts.setForegroundColor(GxEPD_BLACK);
         u8g2Fonts.setCursor(u8g2Fonts.getCursorX() + space, u8g2Fonts.getCursorY() - 8);
         u8g2Fonts.setFont(FONT_TEXT);
         u8g2Fonts.print(str);
-    } while (display.nextPage());
+    } while (display->nextPage());
 
-    display.powerOff();
-    display.hibernate();
+    display->powerOff();
+    display->hibernate();
 }
